@@ -1,0 +1,8 @@
+limit_ad_tracking=1
+amz_limit_ad_tracking=1
+non_amz_limit_ad_tracking=1
+USAGE_METRICS_UPLOAD_ENABLED=0
+usage_metrics_marketing_enabled=0
+advertisingIdApp:interestBasedAds:value=0
+settingsApp:appUsageData:value=0
+settingsApp:deviceUsageData:value=0

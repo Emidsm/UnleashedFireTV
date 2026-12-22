@@ -1,0 +1,30 @@
+# --- Publicidad y seguimiento
+com.amazon.tv.acr                       # reconoce lo que ves en pantalla
+com.amazon.ftvads.deeplinking
+com.amazon.hybridadidservice            # identificador publicitario
+com.amazon.kso.blackbird                # subasta de anuncios (GetBidService)
+com.amazon.sneakpeek
+com.amazon.media.recommendations
+# --- Telemetria
+com.amazon.device.metrics
+com.amazon.tv.fw.metrics
+com.amazon.wirelessmetrics.service
+com.amazon.neo.minerva
+com.amazon.neo.minerva.logcat
+com.amazon.ceviche
+com.amazon.perfc
+com.amazon.device.logmanager
+com.amazon.device.crashmanager
+# --- Tiendas y apps promocionales sin uso registrado
+com.amazon.shoptv.client
+com.amazon.shoptv.firetv.client
+com.amazon.minitv.android.app
+com.amazon.gamehub
+com.amazon.bueller.music                # Amazon Music
+com.amazon.cloud9                       # navegador Silk
+com.amazon.tahoe                        # Amazon Kids
+com.amazon.tv.easyupgrade
+com.amazon.tv.releasenotes
+com.amazon.tmm.tutorial
+com.amazon.storm.lightning.tutorial
+com.android.printspooler

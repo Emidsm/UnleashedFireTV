@@ -1,0 +1,23 @@
+[package]
+name = "tvhome"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+android-activity = { version = "0.6", features = ["native-activity"] }
+jni = "0.21"
+glow = "0.16"
+khronos-egl = { version = "6", features = ["static", "no-pkg-config"] }
+fontdue = "0.9"
+libc = "0.2"
+log = "0.4"
+android_logger = { version = "0.15", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+panic = "abort"
+strip = true

@@ -1,0 +1,4 @@
+<resources>
+  <string name="app_name">TV Home</string>
+  <string name="service_desc">Abre TV Home al pulsar el botón Home. No lee el contenido de la pantalla.</string>
+</resources>
