@@ -3,3 +3,5 @@ build/
 *.keystore
 debloat/backup/
 wallpapers/
+cast/build
+cast/deps

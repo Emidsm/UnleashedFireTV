@@ -38,6 +38,8 @@ struct Tile {
     app: AppInfo,
     tex: Option<(glow::Texture, bool)>,
     color: [f32; 3],
+    /// Color liso del borde del icono: el mosaico se pinta igual y el icono se funde con él.
+    plate: Option<[f32; 3]>,
     x: f32,
     y: f32,
     focus: f32,
@@ -133,6 +135,21 @@ fn dominant(rgba: &[u8]) -> [f32; 3] {
     c.map(|v| v / hi * hi.clamp(0.25, 0.62))
 }
 
+/// Si el borde de un icono es de un solo color opaco, lo devuelve.
+/// Muestrea el centro de cada lado, hacia dentro, porque las esquinas suelen ser redondas.
+fn plate(rgba: &[u8], w: usize, h: usize) -> Option<[f32; 3]> {
+    let px = |x: usize, y: usize| <[u8; 4]>::try_from(&rgba[(y * w + x) * 4..][..4]).unwrap();
+    let inset = |n: usize| (n / 25).max(2);
+    let mut seen = Vec::new();
+    for k in 3..=7 {
+        let (x, y) = (w * k / 10, h * k / 10);
+        seen.extend([px(x, inset(h)), px(x, h - 1 - inset(h)), px(inset(w), y), px(w - 1 - inset(w), y)]);
+    }
+    let first = seen[0];
+    let same = |p: &[u8; 4]| p[3] > 250 && p.iter().zip(&first).all(|(a, b)| a.abs_diff(*b) <= 10);
+    seen.iter().all(same).then(|| [0, 1, 2].map(|c| first[c] as f32 / 255.0))
+}
+
 impl Ui {
     fn new(jobs: Sender<Job>, dir: Option<PathBuf>) -> Self {
         let read = |n: &str| -> Vec<String> {
@@ -181,7 +198,9 @@ impl Ui {
         let mut old = std::mem::take(&mut self.tiles);
         let mut apps: Vec<AppInfo> = self.all.iter().filter(|a| !self.hidden.contains(&a.pkg)).cloned().collect();
         let rank = |p: &str| self.order.iter().position(|o| o == p).unwrap_or(usize::MAX);
-        apps.sort_by_key(|a| rank(&a.pkg)); // estable: el resto queda alfabético
+        // Si Ajustes está al final, ahí se queda: las apps nuevas entran antes.
+        let tail = self.order.last().is_some_and(|p| p == SETTINGS);
+        apps.sort_by_key(|a| if tail && a.pkg == SETTINGS { usize::MAX } else { rank(&a.pkg) }); // estable: el resto queda alfabético
         for (i, app) in apps.into_iter().enumerate() {
             let tile = match old.iter().position(|t| t.app == app) {
                 Some(k) => old.swap_remove(k),
@@ -191,7 +210,7 @@ impl Ui {
                     }
                     let (x, y) = slot(i);
                     let color = if app.pkg == SETTINGS { [0.36, 0.38, 0.43] } else { [0.22, 0.24, 0.30] };
-                    Tile { app, tex: None, color, x, y, focus: 0.0, fade: 0.0 }
+                    Tile { app, tex: None, color, plate: None, x, y, focus: 0.0, fade: 0.0 }
                 }
             };
             self.tiles.push(tile);
@@ -217,6 +236,7 @@ impl Ui {
             Reply::Art(pkg, art) => {
                 let (Some(g), Some(t)) = (gfx, self.tiles.iter_mut().find(|t| t.app.pkg == pkg)) else { return };
                 t.color = dominant(&art.rgba);
+                t.plate = if art.wide { None } else { plate(&art.rgba, art.w as usize, art.h as usize) };
                 let new = g.image_texture(art.w, art.h, &art.rgba).map(|x| (x, art.wide));
                 if let Some((old, _)) = std::mem::replace(&mut t.tex, new) {
                     g.delete_texture(old);
@@ -456,13 +476,18 @@ impl Ui {
         let c = t.color;
         let up = |k: f32| [(c[0] * k).min(1.0), (c[1] * k).min(1.0), (c[2] * k).min(1.0), 1.0];
         if !matches!(t.tex, Some((_, true)) if t.fade >= 1.0) {
-            g.fill(r, rad, up(1.18), up(0.62));
+            match t.plate {
+                Some([a, b, c]) => g.fill(r, rad, [a, b, c, 1.0], [a, b, c, 1.0]),
+                None => g.fill(r, rad, up(1.18), up(0.62)),
+            }
         }
         match t.tex {
             Some((tex, true)) => g.image(r, rad, tex, t.fade, f.min(1.0)),
             Some((tex, false)) => {
-                let k = 118.0 * s;
-                g.image(Rect { w: k, h: k, ..r }, 24.0 * s, tex, t.fade, 0.0);
+                // Con fondo propio llena el alto del mosaico; si no, flota sobre el degradado.
+                let k = if t.plate.is_some() { TH } else { 130.0 } * s;
+                let cut = if t.plate.is_some() { 0.0 } else { 26.0 * s };
+                g.image(Rect { w: k, h: k, ..r }, cut, tex, t.fade, 0.0);
             }
             None if t.app.pkg == SETTINGS => g.gear(r.cx, r.cy, 104.0 * s, 0.95),
             None => {}
