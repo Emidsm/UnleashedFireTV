@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.emi.cast"
+    android:versionCode="1" android:versionName="0.1.0">
+  <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="28"/>
+  <uses-feature android:name="android.software.leanback" android:required="false"/>
+  <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+  <uses-permission android:name="android.permission.INTERNET"/>
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+  <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+  <uses-permission android:name="android.permission.WAKE_LOCK"/>
+  <!-- Los enlaces que se envian pueden ser http sin cifrar. -->
+  <application android:label="@string/app_name" android:icon="@drawable/banner" android:banner="@drawable/banner"
+      android:allowBackup="false" android:usesCleartextTraffic="true" android:hardwareAccelerated="true"
+      android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+    <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:screenOrientation="landscape">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+        <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+      </intent-filter>
+    </activity>
+    <activity android:name=".PlayerActivity" android:exported="false" android:launchMode="singleTask" android:screenOrientation="landscape"
+        android:taskAffinity="dev.emi.cast.play" android:excludeFromRecents="true" android:showWhenLocked="true" android:turnScreenOn="true"
+        android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"/>
+    <activity android:name=".MirrorActivity" android:exported="false" android:launchMode="singleTask" android:screenOrientation="landscape"
+        android:taskAffinity="dev.emi.cast.mirror" android:excludeFromRecents="true" android:showWhenLocked="true" android:turnScreenOn="true"
+        android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"/>
+    <service android:name=".CastService" android:exported="false"/>
+    <receiver android:name=".Boot" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED"/>
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>

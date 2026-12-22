@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="theme-color" content="#10131f"><title>TV Cast</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:#10131f;color:#fff;font:17px/1.45 -apple-system,system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:28px 20px 60px}
+h1{font-size:28px;margin:0}.sub{color:#ffffffa6;margin:2px 0 22px}
+input[type=url]{width:100%;font:inherit;padding:15px 16px;border-radius:14px;border:1px solid #ffffff2e;background:#ffffff14;color:#fff}
+button{font:inherit;font-weight:600;border:0;border-radius:14px;padding:14px;background:#ffffff1f;color:#fff}
+button:focus-visible,input:focus-visible{outline:3px solid #64b5ff;outline-offset:2px}
+#go{width:100%;margin-top:12px;background:#0a7aff}
+#msg{min-height:26px;margin:12px 0;color:#ffffffd0}
+#now{background:#ffffff12;border-radius:18px;padding:18px;margin-bottom:26px}
+#t{font-weight:600;overflow-wrap:anywhere}#s{color:#ffffffa6;font-size:15px}
+#r{width:100%;margin:16px 0 4px;accent-color:#64b5ff}.row{display:flex;gap:10px;margin-top:10px}.row button{flex:1}
+details{border-top:1px solid #ffffff1f;padding:14px 0}summary{font-weight:600}
+ol{padding-left:22px;color:#ffffffcc}code,textarea{font:13px ui-monospace,monospace;background:#ffffff14;border-radius:8px;padding:3px 6px;overflow-wrap:anywhere;color:#fff}
+textarea{width:100%;height:76px;border:0;padding:10px}
+</style>
+<main>
+<h1>TV Cast</h1><p class="sub" id="tv">Conectando…</p>
+<form id="f"><input type="url" id="u" aria-label="Enlace del video" placeholder="Pega aquí el enlace" autocomplete="off" required><button id="go">Ver en la tele</button></form>
+<p id="msg" role="status"></p>
+<section id="now" hidden><div id="t"></div><div id="s"></div>
+<input type="range" id="r" min="0" aria-label="Posición">
+<div class="row"><button data-c="skip" data-v="-10">−10 s</button><button id="pp">Pausa</button><button data-c="skip" data-v="10">+10 s</button></div>
+<div class="row"><button data-c="subs">Subtítulos</button><button data-c="stop">Detener</button></div></section>
+<details><summary>Enviar desde «Compartir» en el iPhone</summary><ol>
+<li>Abre la app Atajos y crea un atajo nuevo.</li>
+<li>En sus detalles, activa «Mostrar en hoja para compartir» y deja solo URL.</li>
+<li>Añade la acción «Obtener contenido de URL» y escribe <code id="sc"></code> seguido de la variable «Entrada del atajo».</li></ol></details>
+<details><summary>Enviar con un marcador (cualquier navegador)</summary><ol>
+<li>Guarda cualquier página como marcador y llámalo «A la tele».</li>
+<li>Edítalo y cambia su dirección por este texto. Tócalo cuando estés viendo un video.</li></ol><textarea id="bm" readonly aria-label="Código del marcador"></textarea></details>
+</main>
+<script>
+const $=i=>document.getElementById(i),post=(p,o)=>fetch(p,{method:'POST',body:new URLSearchParams(o)});
+let st={},drag=false;
+const clock=s=>{s|=0;const h=s/3600|0,m=(s/60|0)%60,x=String(s%60).padStart(2,'0');return h?h+':'+String(m).padStart(2,'0')+':'+x:m+':'+x};
+$('sc').textContent=location.origin+'/play?url=';
+$('bm').value="javascript:location.href='"+location.origin+"/play?url='+encodeURIComponent(location.href)";
+if(location.search){$('msg').textContent=location.search=='?ok'?'Enviado a la tele.':'Ese texto no contiene un enlace.';history.replaceState(0,'','/')}
+$('f').onsubmit=async e=>{e.preventDefault();$('msg').textContent='Enviando…';
+ try{const r=await post('/play',{url:$('u').value.trim()});$('msg').textContent=r.ok?'Enviado a la tele.':'Ese texto no contiene un enlace.';if(r.ok)$('u').value=''}
+ catch(x){$('msg').textContent='La tele no responde. Comprueba que están en la misma red.'}};
+document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>post('/ctl',{c:b.dataset.c,v:b.dataset.v||''}).then(load));
+$('pp').onclick=()=>post('/ctl',{c:st.s=='pausado'?'play':'pause'}).then(load);
+$('r').oninput=()=>{drag=true;$('s').textContent=clock($('r').value)+' / '+clock(st.d)};
+$('r').onchange=()=>post('/ctl',{c:'seek',v:$('r').value}).finally(()=>{drag=false});
+const names={buscando:'Buscando el video…',cargando:'Cargando…',reproduciendo:'Reproduciendo',pausado:'En pausa'};
+async function load(){try{st=await(await fetch('/state')).json()}catch(e){$('tv').textContent='Sin conexión con la tele';return}
+ $('tv').textContent=st.tv;$('now').hidden=!st.s;if(!st.s||drag)return;
+ $('t').textContent=st.t||'';$('r').hidden=!(st.d>0)||st.live;
+ $('s').textContent=st.e||(names[st.s]||'')+(st.live?' · En vivo':st.d>0?' · '+clock(st.p)+' / '+clock(st.d):'')+(st.q?' · '+st.q+'p':'');
+ if(st.d>0){$('r').max=st.d;$('r').value=st.p}$('pp').textContent=st.s=='pausado'?'Seguir':'Pausa'}
+load();setInterval(()=>document.hidden||load(),1500);
+</script></html>
