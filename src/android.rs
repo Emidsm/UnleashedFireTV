@@ -1,6 +1,6 @@
 //! Puente JNI: listar apps, leer sus banners y abrirlas.
 use android_activity::{AndroidApp, AndroidAppWaker};
-use jni::objects::{GlobalRef, JObject, JString, JValue};
+use jni::objects::{GlobalRef, JObject, JObjectArray, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -28,7 +28,17 @@ pub struct Art {
     pub wide: bool,
 }
 
+/// Fondo decodificado: imagen completa y miniatura desenfocada.
+pub struct WallArt {
+    pub w: i32,
+    pub h: i32,
+    pub rgba: Vec<u8>,
+    pub blur: (i32, i32, Vec<u8>),
+}
+
 pub enum Job {
+    /// Turno del fondo; se reduce al número de fondos disponibles.
+    Wall(usize),
     Query,
     Art(AppInfo),
     Open(AppInfo),
@@ -39,6 +49,7 @@ pub enum Job {
 pub enum Reply {
     Apps(Vec<AppInfo>),
     Art(String, Art),
+    Wall(Option<WallArt>),
     OpenFailed,
 }
 
@@ -63,6 +74,7 @@ fn worker(vm: JavaVM, act: GlobalRef, jobs: Receiver<Job>, out: Sender<Reply>, w
         let r: Res<Option<Reply>> = env.with_local_frame(64, |env| {
             let act = act.as_obj();
             Ok(match &job {
+                Job::Wall(i) => Some(Reply::Wall(load_wall(env, act, *i)?)),
                 Job::Query => Some(Reply::Apps(query(env, act)?)),
                 Job::Art(a) => Some(Reply::Art(a.pkg.clone(), load_art(env, act, a)?)),
                 Job::Open(a) => {
@@ -87,7 +99,11 @@ fn worker(vm: JavaVM, act: GlobalRef, jobs: Receiver<Job>, out: Sender<Reply>, w
                     let _ = env.exception_clear();
                 }
                 log::warn!("jni: {e}");
-                matches!(job, Job::Open(_)).then_some(Reply::OpenFailed)
+                match job {
+                    Job::Open(_) => Some(Reply::OpenFailed),
+                    Job::Wall(_) => Some(Reply::Wall(None)),
+                    _ => None,
+                }
             }
         };
         if let Some(r) = reply {
@@ -160,6 +176,93 @@ fn component<'a>(env: &mut JNIEnv<'a>, pkg: &str, cls: &str) -> Res<JObject<'a>>
     env.new_object("android/content/ComponentName", "(Ljava/lang/String;Ljava/lang/String;)V", &[(&p).into(), (&c).into()])
 }
 
+/// Copia los píxeles de un Bitmap ARGB_8888 y lo recicla.
+fn pixels(env: &mut JNIEnv, bmp: &JObject, w: i32, h: i32) -> Res<Vec<u8>> {
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    // SAFETY: `rgba` vive más que el ByteBuffer, que solo se usa en esta copia.
+    let buf = unsafe { env.new_direct_byte_buffer(rgba.as_mut_ptr(), rgba.len())? };
+    env.call_method(bmp, "copyPixelsToBuffer", "(Ljava/nio/Buffer;)V", &[(&buf).into()])?;
+    env.call_method(bmp, "recycle", "()V", &[])?;
+    Ok(rgba)
+}
+
+/// Lee el fondo que toca de assets/wall; None si el APK se compiló sin fondos.
+fn load_wall(env: &mut JNIEnv, act: &JObject, turn: usize) -> Res<Option<WallArt>> {
+    let am = env.call_method(act, "getAssets", "()Landroid/content/res/AssetManager;", &[])?.l()?;
+    let dir = env.new_string("wall")?;
+    let list: JObjectArray = env.call_method(&am, "list", "(Ljava/lang/String;)[Ljava/lang/String;", &[(&dir).into()])?.l()?.into();
+    let n = env.get_array_length(&list)? as usize;
+    if n == 0 {
+        return Ok(None);
+    }
+    let name = env.get_object_array_element(&list, (turn % n) as i32)?;
+    let name = string(env, name)?;
+    let path = env.new_string(format!("wall/{name}"))?;
+    let input = env.call_method(&am, "open", "(Ljava/lang/String;)Ljava/io/InputStream;", &[(&path).into()])?.l()?;
+    let bmp = env
+        .call_static_method(
+            "android/graphics/BitmapFactory",
+            "decodeStream",
+            "(Ljava/io/InputStream;)Landroid/graphics/Bitmap;",
+            &[(&input).into()],
+        )?
+        .l()?;
+    env.call_method(&input, "close", "()V", &[])?;
+    if bmp.is_null() {
+        log::warn!("fondo ilegible: {name}");
+        return Ok(None);
+    }
+    let w = env.call_method(&bmp, "getWidth", "()I", &[])?.i()?;
+    let h = env.call_method(&bmp, "getHeight", "()I", &[])?.i()?;
+    let rgba = pixels(env, &bmp, w, h)?;
+    let blur = blurred(&rgba, w as usize, h as usize);
+    Ok(Some(WallArt { w, h, rgba, blur }))
+}
+
+/// Reduce 8 veces y desenfoca (tres pasadas de caja, casi gaussiano).
+fn blurred(src: &[u8], w: usize, h: usize) -> (i32, i32, Vec<u8>) {
+    const K: usize = 8;
+    const R: usize = 5;
+    let (bw, bh) = ((w / K).max(1), (h / K).max(1));
+    let mut a = vec![0u8; bw * bh * 4];
+    for y in 0..bh {
+        for x in 0..bw {
+            let mut sum = [0u32; 3];
+            let mut n = 0;
+            // Una de cada dos muestras basta: después se desenfoca.
+            for sy in (y * K..((y + 1) * K).min(h)).step_by(2) {
+                for sx in (x * K..((x + 1) * K).min(w)).step_by(2) {
+                    let i = (sy * w + sx) * 4;
+                    (0..3).for_each(|c| sum[c] += src[i + c] as u32);
+                    n += 1;
+                }
+            }
+            let o = (y * bw + x) * 4;
+            (0..3).for_each(|c| a[o + c] = (sum[c] / n) as u8);
+            a[o + 3] = 255;
+        }
+    }
+    let mut b = a.clone();
+    for _ in 0..3 {
+        // Cada llamada desenfoca un eje; `step` recorre la línea y `next` cambia de línea.
+        for (len, step, lines, next) in [(bw, 4, bh, bw * 4), (bh, bw * 4, bw, 4)] {
+            for l in 0..lines {
+                for c in 0..3 {
+                    let at = |i: isize| l * next + c + i.clamp(0, len as isize - 1) as usize * step;
+                    let r = R as isize;
+                    let mut sum: u32 = (-r..=r).map(|i| a[at(i)] as u32).sum();
+                    for i in 0..len as isize {
+                        b[at(i)] = (sum / (2 * R as u32 + 1)) as u8;
+                        sum = sum + a[at(i + r + 1)] as u32 - a[at(i - r)] as u32;
+                    }
+                }
+            }
+            std::mem::swap(&mut a, &mut b);
+        }
+    }
+    (bw as i32, bh as i32, a)
+}
+
 fn load_art(env: &mut JNIEnv, act: &JObject, app: &AppInfo) -> Res<Art> {
     let pm = package_manager(env, act)?;
     let comp = component(env, &app.pkg, &app.cls)?;
@@ -192,11 +295,7 @@ fn load_art(env: &mut JNIEnv, act: &JObject, app: &AppInfo) -> Res<Art> {
     env.call_method(&d, "setBounds", "(IIII)V", &[JValue::Int(0), JValue::Int(0), JValue::Int(w), JValue::Int(h)])?;
     env.call_method(&d, "draw", "(Landroid/graphics/Canvas;)V", &[(&canvas).into()])?;
 
-    let mut rgba = vec![0u8; (w * h * 4) as usize];
-    // SAFETY: `rgba` vive más que el ByteBuffer, que solo se usa en esta copia.
-    let buf = unsafe { env.new_direct_byte_buffer(rgba.as_mut_ptr(), rgba.len())? };
-    env.call_method(&bmp, "copyPixelsToBuffer", "(Ljava/nio/Buffer;)V", &[(&buf).into()])?;
-    env.call_method(&bmp, "recycle", "()V", &[])?;
+    let rgba = pixels(env, &bmp, w, h)?;
     Ok(Art { w, h, rgba, wide })
 }
 

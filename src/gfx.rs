@@ -49,7 +49,12 @@ const FS_GEAR: &str = "void main(){ float r = length(v_p); float t = cos(atan(v_
   gl_FragColor = vec4(u_c1.rgb * m, m); }";
 /// Ampliación del fondo con ruido leve: evita bandas en los degradados.
 const FS_BLIT: &str = "void main(){ float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
-  gl_FragColor = vec4(texture2D(u_tex, v_s).rgb + (n - 0.5) / 160.0, 1.0); }";
+  gl_FragColor = vec4(texture2D(u_tex, v_s).rgb + (n - 0.5) / 160.0, 1.0) * u_c1.a; }";
+/// Fondo a pantalla completa: oscurece abajo (dock y título) y arriba a la derecha (reloj).
+const FS_WALL: &str = "void main(){ vec3 c = texture2D(u_tex, v_uv).rgb;
+  float k = 1.0 - 0.58 * smoothstep(0.42, 0.95, v_uv.y);
+  k *= 1.0 - 0.50 * smoothstep(0.42, 0.0, length((v_uv - vec2(0.92, 0.06)) * vec2(1.0, 0.9)));
+  gl_FragColor = vec4(c * k, 1.0) * u_c1.a; }";
 const FS_BG: &str = "void main(){ vec2 p = v_s; vec3 c = mix(vec3(0.030,0.034,0.052), vec3(0.070,0.076,0.110), p.y);
   float a = smoothstep(0.95, 0.0, length((p - vec2(0.22, 0.88)) * vec2(1.1, 1.0)));
   float b = smoothstep(0.90, 0.0, length((p - vec2(0.90, 0.30)) * vec2(1.0, 1.1)));
@@ -96,6 +101,25 @@ pub struct Rect {
     pub h: f32,
 }
 
+/// Un fondo en la GPU: imagen completa y versión pequeña ya desenfocada para el cristal.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Wall {
+    pub full: glow::Texture,
+    pub blur: glow::Texture,
+}
+
+/// Lo que se ve detrás de la interfaz.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Backdrop {
+    pub tint: [f32; 3],
+    pub old: Option<Wall>,
+    pub new: Option<Wall>,
+    /// Fundido de `old` a `new`.
+    pub mix: f32,
+    /// 0 nítido, 1 desenfocado.
+    pub blur: f32,
+}
+
 pub struct Gfx {
     egl: Egl,
     dpy: egl::Display,
@@ -112,9 +136,10 @@ pub struct Gfx {
     gear: Prog,
     blit: Prog,
     bg: Prog,
+    wall: Prog,
     bg_tex: glow::Texture,
     bg_fbo: glow::Framebuffer,
-    bg_color: Option<[f32; 3]>,
+    bg_key: Option<Backdrop>,
     fonts: [Font; 2],
     texts: HashMap<(String, u32, Face), Text>,
     frame: u64,
@@ -174,8 +199,9 @@ impl Gfx {
             gear: prog(&gl, FS_GEAR)?,
             blit: prog(&gl, FS_BLIT)?,
             bg: prog(&gl, FS_BG)?,
+            wall: prog(&gl, FS_WALL)?,
             egl, dpy, cfg, ctx, surf: Some(surf), size: (0, 0), gl, bg_tex, bg_fbo,
-            bg_color: None, fonts, texts: HashMap::new(), frame: 0,
+            bg_key: None, fonts, texts: HashMap::new(), frame: 0,
         };
         g.update_size();
         Ok(g)
@@ -217,22 +243,52 @@ impl Gfx {
         unsafe { self.gl.delete_texture(t) }
     }
 
-    pub fn begin(&mut self, tint: [f32; 3]) {
+    pub fn delete_wall(&self, w: Wall) {
+        self.delete_texture(w.full);
+        self.delete_texture(w.blur);
+    }
+
+    pub fn begin(&mut self, b: Backdrop) {
         self.frame += 1;
         let full = Rect { cx: 960.0, cy: 540.0, w: 1920.0, h: 1080.0 };
-        let c = [tint[0], tint[1], tint[2], 1.0];
+        let c = [b.tint[0], b.tint[1], b.tint[2], 1.0];
+        let a = |v: f32| [1.0, 1.0, 1.0, v];
+        // La versión desenfocada no depende de `blur`: solo se rehace al cambiar de color o de fondo.
+        let key = Backdrop { blur: 0.0, ..b };
         unsafe {
-            self.gl.disable(glow::BLEND);
-            if self.bg_color != Some(tint) {
+            if self.bg_key != Some(key) {
                 self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.bg_fbo));
                 self.gl.viewport(0, 0, BG_W, BG_H);
+                self.gl.disable(glow::BLEND);
                 self.quad(&self.bg, full, 0.0, 0.0, c, c, 0.0, None);
+                self.gl.enable(glow::BLEND);
+                if let Some(w) = b.old {
+                    self.quad(&self.wall, full, 0.0, 0.0, a(1.0), c, 0.0, Some(w.blur));
+                }
+                if let Some(w) = b.new {
+                    self.quad(&self.wall, full, 0.0, 0.0, a(b.mix), c, 0.0, Some(w.blur));
+                }
                 self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-                self.bg_color = Some(tint);
+                self.bg_key = Some(key);
             }
             self.gl.viewport(0, 0, self.size.0, self.size.1);
-            self.quad(&self.blit, full, 0.0, 0.0, c, c, 0.0, Some(self.bg_tex));
+            // Solo se pintan las capas que se ven: en reposo es una única pasada.
+            let solid = b.new.is_some() && b.mix >= 1.0;
+            let base = if solid { b.new } else { b.old };
+            self.gl.disable(glow::BLEND);
+            match base {
+                Some(w) if b.blur < 1.0 => self.quad(&self.wall, full, 0.0, 0.0, a(1.0), c, 0.0, Some(w.full)),
+                _ => self.quad(&self.blit, full, 0.0, 0.0, a(1.0), c, 0.0, Some(self.bg_tex)),
+            }
             self.gl.enable(glow::BLEND);
+            if b.blur < 1.0 {
+                if let (false, Some(w)) = (solid, b.new) {
+                    self.quad(&self.wall, full, 0.0, 0.0, a(b.mix), c, 0.0, Some(w.full));
+                }
+                if b.blur > 0.0 && (b.new.is_some() || b.old.is_some()) {
+                    self.quad(&self.blit, full, 0.0, 0.0, a(b.blur), c, 0.0, Some(self.bg_tex));
+                }
+            }
         }
     }
 

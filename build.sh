@@ -14,7 +14,10 @@ javac -nowarn -source 8 -target 8 -bootclasspath "$JAR" -d build/classes java/de
 "$BT/d8" --release --min-api 25 --lib "$JAR" --output build/apk build/classes/dev/emi/tvhome/*.class
 cp target/$T/release/libtvhome.so build/apk/lib/armeabi-v7a/
 "$BT/aapt2" compile --dir res -o build/res.zip
-"$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml -o build/base.apk build/res.zip
+# Fondos opcionales: wallpapers/*.jpg (1920x1080). Sin ellos se usa el degradado.
+mkdir -p build/assets/wall
+find wallpapers -maxdepth 1 -name '*.jpg' -exec cp -t build/assets/wall {} + 2>/dev/null || true
+"$BT/aapt2" link -I "$JAR" -A build/assets --manifest AndroidManifest.xml -o build/base.apk build/res.zip
 (cd build/apk && python3 -m zipfile -c ../code.zip classes.dex lib >/dev/null)
 python3 -I - <<'PY'
 import zipfile

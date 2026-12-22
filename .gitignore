@@ -2,3 +2,4 @@ target/
 build/
 *.keystore
 debloat/backup/
+wallpapers/

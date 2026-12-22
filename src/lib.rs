@@ -5,19 +5,25 @@ mod gfx;
 use android::{AppInfo, Job, Reply, SETTINGS};
 use android_activity::input::{InputEvent, KeyAction, Keycode};
 use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
-use gfx::{Align, Face, Gfx, Rect};
+use gfx::{Align, Backdrop, Face, Gfx, Rect, Wall};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 const COLS: usize = 5;
-const TW: f32 = 320.0;
-const TH: f32 = 180.0;
-const PITCH_X: f32 = 364.0;
-const LEFT: f32 = 72.0 + TW / 2.0;
-const DOCK_Y: f32 = 812.0;
+// Muchas teles recortan los bordes (overscan): todo queda dentro del 5 % de margen seguro.
+const SAFE_L: f32 = 96.0;
+const SAFE_R: f32 = 1920.0 - SAFE_L;
+const DOCK_PAD: f32 = 36.0;
+const TW: f32 = 300.0;
+const TH: f32 = TW * 9.0 / 16.0;
+const PITCH_X: f32 = (SAFE_R - SAFE_L - 2.0 * DOCK_PAD - TW) / (COLS - 1) as f32;
+const LEFT: f32 = SAFE_L + DOCK_PAD + TW / 2.0;
+const DOCK_Y: f32 = 836.0;
 const ROW1_Y: f32 = 1098.0;
-const PITCH_Y: f32 = 256.0;
+const PITCH_Y: f32 = 246.0;
+/// Cada cuánto cambia el fondo si la pantalla sigue en inicio.
+const WALL_EVERY: Duration = Duration::from_secs(150);
 const RADIUS: f32 = 22.0;
 const FAVORITES: &[&str] = &[
     "com.amazon.firetv.youtube",
@@ -77,6 +83,11 @@ struct Ui {
     scroll: f32,
     tint: [f32; 3],
     menu_a: f32,
+    wall: Option<Wall>,
+    wall_old: Option<Wall>,
+    wall_mix: f32,
+    wall_turn: usize,
+    wall_at: Option<Instant>,
     mode: Mode,
     ok_down: bool,
     jobs: Sender<Job>,
@@ -137,7 +148,11 @@ impl Ui {
         Ui {
             hidden: read("hidden.txt"),
             order, all: vec![], tiles: vec![], sel: 0, scroll: 0.0, tint: DEFAULT_TINT,
-            menu_a: 0.0, mode: Mode::Browse, ok_down: false, jobs, dir,
+            menu_a: 0.0,
+            wall: None, wall_old: None, wall_mix: 0.0, wall_at: None,
+            // Empieza en un fondo distinto cada vez que arranca el proceso.
+            wall_turn: unsafe { libc::time(std::ptr::null_mut()) } as u32 as usize / 7,
+            mode: Mode::Browse, ok_down: false, jobs, dir,
         }
     }
 
@@ -153,6 +168,12 @@ impl Ui {
 
     fn job(&self, j: Job) {
         let _ = self.jobs.send(j);
+    }
+
+    fn next_wall(&mut self) {
+        self.wall_at = Some(Instant::now());
+        self.wall_turn = self.wall_turn.wrapping_add(1);
+        self.job(Job::Wall(self.wall_turn));
     }
 
     fn rebuild(&mut self, gfx: Option<&Gfx>) {
@@ -202,6 +223,17 @@ impl Ui {
                 }
                 t.fade = 0.0;
             }
+            Reply::Wall(Some(a)) => {
+                let Some(g) = gfx else { return };
+                let Some(full) = g.image_texture(a.w, a.h, &a.rgba) else { return };
+                let Some(blur) = g.image_texture(a.blur.0, a.blur.1, &a.blur.2) else { return g.delete_texture(full) };
+                if let Some(w) = self.wall_old.take() {
+                    g.delete_wall(w);
+                }
+                self.wall_old = self.wall.replace(Wall { full, blur });
+                self.wall_mix = 0.0;
+            }
+            Reply::Wall(None) => {}
             Reply::OpenFailed => self.mode = Mode::Browse,
         }
     }
@@ -330,6 +362,10 @@ impl Ui {
         for c in 0..3 {
             busy |= ease(&mut self.tint[c], tint[c], 5.0, dt, 0.002);
         }
+        if self.wall.is_some() && self.wall_mix < 1.0 {
+            self.wall_mix = (self.wall_mix + dt / 0.9).min(1.0);
+            busy = true; // un cuadro más para soltar el fondo anterior
+        }
         let menu = matches!(self.mode, Mode::Menu { .. }) as u8 as f32;
         busy |= ease(&mut self.menu_a, menu, 16.0, dt, 0.004);
         if let Mode::Launch { t, sent } = &mut self.mode {
@@ -349,25 +385,33 @@ impl Ui {
     }
 
     fn draw(&self, g: &mut Gfx) {
-        g.begin(self.tint);
+        let m = self.wall_mix;
+        g.begin(Backdrop {
+            tint: self.tint,
+            old: self.wall_old,
+            new: self.wall,
+            mix: m * m * (3.0 - 2.0 * m),
+            blur: (self.scroll / 300.0).clamp(0.0, 1.0),
+        });
         let white = |a: f32| [1.0, 1.0, 1.0, a];
         let sy = self.scroll;
 
         // Zona superior: app enfocada.
         let shelf = (1.0 - sy / 260.0).clamp(0.0, 1.0);
         if let Some(t) = self.tiles.get(self.sel) {
-            g.text(&t.app.label, Face::Bold, 92.0, 72.0, 560.0 - sy, Align::Left, 1500.0, white(shelf));
+            let x = SAFE_L + 8.0;
+            g.text(&t.app.label, Face::Bold, 54.0, x, 636.0 - sy, Align::Left, 1200.0, white(shelf));
             let hint = if matches!(self.mode, Mode::Move) {
                 "Usa las flechas para mover y OK para terminar"
             } else {
-                "OK para abrir  ·  Mantén OK para opciones"
+                "Mantén OK para opciones"
             };
-            g.text(hint, Face::Body, 28.0, 76.0, 618.0 - sy, Align::Left, 1500.0, white(0.62 * shelf));
+            g.text(hint, Face::Body, 25.0, x, 676.0 - sy, Align::Left, 1200.0, white(0.70 * shelf));
         }
 
         let rows0 = self.tiles.len().min(COLS);
         if rows0 > 0 {
-            g.glass(Rect { cx: 960.0, cy: DOCK_Y - sy, w: 1848.0, h: TH + 72.0 }, 44.0, 0.085, 0.92);
+            g.glass(Rect { cx: 960.0, cy: DOCK_Y - sy, w: SAFE_R - SAFE_L, h: TH + 2.0 * DOCK_PAD }, 44.0, 0.085, 0.92);
         }
 
         for (i, t) in self.tiles.iter().enumerate() {
@@ -377,8 +421,8 @@ impl Ui {
         }
         // El reloj queda bajo el mosaico enfocado pero sobre el resto.
         let (clock, date) = now();
-        g.text(&clock, Face::Bold, 40.0, 1848.0, 96.0, Align::Right, 400.0, white(0.95 * shelf));
-        g.text(&date, Face::Body, 26.0, 1848.0, 134.0, Align::Right, 600.0, white(0.60 * shelf));
+        g.text(&clock, Face::Bold, 40.0, SAFE_R, 100.0, Align::Right, 400.0, white(0.95 * shelf));
+        g.text(&date, Face::Body, 26.0, SAFE_R, 138.0, Align::Right, 600.0, white(0.75 * shelf));
         if let Some(t) = self.tiles.get(self.sel) {
             self.tile(g, self.sel, t);
         }
@@ -522,6 +566,7 @@ fn android_main(app: AndroidApp) {
                 MainEvent::Resume { .. } => {
                     ui.mode = Mode::Browse;
                     ui.ok_down = false;
+                    ui.next_wall();
                     ui.job(Job::Query); // detecta apps instaladas o quitadas
                     dirty = true;
                 }
@@ -561,6 +606,15 @@ fn android_main(app: AndroidApp) {
                 last = Instant::now();
                 dirty = ui.update(dt);
                 ui.draw(g);
+                if ui.wall_mix >= 1.0 {
+                    if let Some(w) = ui.wall_old.take() {
+                        g.delete_wall(w); // en reposo solo queda un fondo en memoria
+                    }
+                }
+                // Solo en reposo, para que la carga nunca coincida con una animación.
+                if !dirty && ui.wall_at.is_some_and(|t| t.elapsed() >= WALL_EVERY) {
+                    ui.next_wall();
+                }
             }
         }
     }
