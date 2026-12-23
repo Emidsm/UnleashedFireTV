@@ -1,7 +1,7 @@
 target/
 build/
 *.keystore
-debloat/backup/
+debloat/backup*/
 wallpapers/
 cast/build
 cast/deps
